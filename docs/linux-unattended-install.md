@@ -132,11 +132,15 @@ replace these Linux fixtures. No CI workflow changes are part of this candidate.
 ## Propose the card599 read-only owner verification
 
 This envelope is a proposal for separate owner approval, not an instruction to
-execute it now. It would name one disposable VM, its approved OS/architecture,
-selected immutable package metadata, allowed read-only queries, and evidence
-retention rules. The owner would verify the complete layout, both runtime
-identities, root-only compatibility, and maintainer autostart behavior from public
-metadata and approved observations. Unknown results would stop the work.
+execute it now. It would name the already enrolled pilot through its authorized VM owner,
+the exact reviewed guard revision, allowed read-only queries, and evidence
+retention rules. Expect refusal and no mutation. Compare permitted public
+service/package/path metadata before and after without reading credentials or
+logs. Reuse completed metadata and admission evidence recorded on card412; do
+not repeat those checks without a new concern. The current live guard can only
+refuse for its missing layout contract, so it cannot yet prove detection of the
+pilot installation. Production adapters and layout review must precede that
+verification. Unknown results stop the work.
 
 Exclude credential reads or placement, package/repository/keyring/debconf changes,
 service/process actions, permission repair, and private trial access. Any later
