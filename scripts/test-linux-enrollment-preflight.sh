@@ -7,7 +7,7 @@ export TMPDIR=/var/src/_scratch TMP=/var/src/_scratch TEMP=/var/src/_scratch
 scratch=$(mktemp -d)
 trap 'rm -r -- "$scratch"' EXIT HUP INT TERM
 command -v python3 >/dev/null 2>&1 || { echo 'REFUSE: python3 required' >&2; exit 2; }
-python3 -B - "$scratch" "$(dirname "$0")/linux-enrollment-preflight.sh" <<'PY'
+python3 -B - "$scratch" "$(dirname "$0")/linux-enrollment-preflight.sh" "$@" <<'PY'
 import hashlib
 import json
 import os
@@ -17,6 +17,221 @@ import subprocess
 import sys
 
 base, guard = Path(sys.argv[1]), Path(sys.argv[2]).resolve()
+# The focused mode executes the embedded guard in this one Python process.
+# It never starts executable fixtures or runs the legacy suite.
+if len(sys.argv) == 4 and sys.argv[3] == '--status-only':
+    import contextlib
+    import io
+    from unittest.mock import patch
+
+    source = guard.read_text().split("<<'PY'\n", 1)[1].rsplit('\nPY', 1)[0]
+    code = compile(source, str(guard), 'exec')
+    ns = {}
+    exec(compile(source.split('\ntry:\n', 1)[0], str(guard), 'exec'), ns)
+    assert 'parse_status' in ns, 'missing offline Debian status parser'
+    parse = ns['parse_status']
+    checked = 0
+
+    def record(package='example-agent', state='installed', arch='amd64', selection='install', flag='ok'):
+        return f'Package: {package}\nArchitecture: {arch}\nStatus: {selection} {flag} {state}\n'.encode()
+
+    def check(data, evidence, unknown):
+        global checked
+        # No I/O authority is needed by the pure bytes parser.
+        def denied(*a, **k):
+            raise AssertionError('unexpected parser I/O')
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(patch('builtins.open', denied))
+            stack.enter_context(patch.object(subprocess, 'run', denied))
+            for name in ['open', 'stat', 'lstat', 'read', 'write', 'listdir', 'scandir',
+                         'unlink', 'rename', 'chmod', 'chown', 'getenv', 'putenv']:
+                stack.enter_context(patch.object(os, name, denied))
+            result = parse(data)
+        assert result['package_evidence'] is evidence and result['unknown'] is unknown, (checked, result)
+        assert set(result) == {'schema', 'scope', 'package_evidence', 'unknown', 'reasons'}
+        assert result['schema'] == 1 and result['scope'] == 'synthetic-offline'
+        assert set(result['reasons']) <= {'synthetic-package-record', 'invalid-status-data',
+                                         'status-limit', 'bounded-no-match'}
+        checked += 1
+
+    check(b'', False, False)
+    states = ['not-installed', 'config-files', 'half-installed', 'unpacked',
+              'half-configured', 'triggers-awaited', 'triggers-pending', 'installed']
+    for package in ['example-agent', 'example-updater']:
+        for state in states:
+            check(record(package, state), True, False)
+    for selection in ['install', 'hold', 'deinstall', 'purge', 'unknown']:
+        for flag in ['ok', 'reinstreq']:
+            check(record(selection=selection, flag=flag), True, False)
+    for name in ['unrelated', 'example-agent-old', 'old-example-agent', 'example-updater2', 'legacy-agent']:
+        check(record(name), False, False)
+    check(record() + b'\n' + record(arch='arm64'), True, False)
+    check(record().replace(b'Package:', b'pAcKaGe:').replace(b'Status:', b'sTATUS:'), True, False)
+    check(record() + b'Description: caf\xc3\xa9: text\n Package: example-updater\n .\n more\n', True, False)
+    check(record('unrelated') + b'Description: text\n Package: example-agent\n', False, False)
+    check(record().rstrip(b'\n'), True, False)
+    check(record() + b'\n\n', True, False)
+    for field in [b'Package', b'Architecture', b'Status']:
+        check(record() + field + b': other\n', True, True)
+        lines = record().splitlines(keepends=True)
+        folded = b''.join(line + (b' folded\n' if line.startswith(field + b':') else b'') for line in lines)
+        check(folded, True, True)
+        check(b'\n'.join(x for x in record().split(b'\n') if not x.startswith(field + b':')), field != b'Package', True)
+    for bad in [b'bad line\n', b' orphan\n', b'#comment\n', b'Bad field: x\n', b'-Bad: x\n',
+                b'Empty:\n', b'\t\n', b'X: \x00\n', b'X: \x7f\n', b'X: \xff\n', b'X: \x1b\n']:
+        check(record() + bad, True, True)
+    for replacement in [b'install ok', b'install ok future', b'future ok installed', b'install broken installed']:
+        check(record().replace(b'install ok installed', replacement), True, True)
+    for replacement in [b'Bad_Name', b'a', b'example-agent:amd64']:
+        check(record().replace(b'example-agent', replacement), False, True)
+    check(record(arch='bad_arch'), True, True)
+    check(record().replace(b'install ok', b'install\xc2\xa0ok'), True, True)
+    check(record() + b'X: \xc2\x85\n', True, True)
+    check(record().replace(b'\n', b'\r\n'), True, True)
+    check(record() + b'\n' + b'broken\n', True, True)
+    check(record() + b'sTATUS: purge ok config-files\n', True, True)
+    check(record() + b'Package: unrelated\n', True, True)
+    check(record('unrelated') + b'Package: example-updater\n', True, True)
+    check(record() + b'X: ' + b'a' * 65536, True, True)
+    check(record() + b'X: ' + b'a' * 1048576, True, True)
+    # Exact byte/count boundaries, with independent expectations.
+    r = record('unrelated')
+    full_record = r + b'X: ' + b'a' * (65536 - len(r) - 4) + b'\n'
+    check(full_record, False, False)
+    check(full_record + b'x', False, True)
+    check((r + b'\n') * 4096, False, False)
+    check((r + b'\n') * 4097, False, True)
+    fields = r + b''.join(f'X-{i}: v\n'.encode() for i in range(125))
+    check(fields, False, False)
+    check(fields + b'Extra: v\n', False, True)
+    padded = (full_record + b'\n') * 15
+    last_size = 1048576 - len(padded)
+    last = r + b'X: ' + b'a' * (last_size - len(r) - 4) + b'\n'
+    check(padded + last, False, False)
+    check(padded + last + b'x', False, True)
+
+    root = base / 'status'; root.mkdir()
+    status = root / 'dpkg-status'; status.write_bytes(record())
+    canary = base / 'sibling-canary'; canary.write_bytes(b'untouched')
+
+    def snap():
+        result = {}
+        for p in [base, *base.rglob('*')]:
+            s = p.lstat()
+            data = os.readlink(p) if stat.S_ISLNK(s.st_mode) else p.read_bytes() if stat.S_ISREG(s.st_mode) else None
+            result[str(p.relative_to(base))] = (s.st_dev, s.st_ino, s.st_mode, s.st_uid, s.st_gid,
+                                                s.st_nlink, s.st_mtime_ns, s.st_ctime_ns, data)
+        return result
+    before = snap(); canary.write_bytes(b'changed'); assert snap() != before
+    canary.write_bytes(b'untouched')
+
+    def invoke(args, namespace=None):
+        global checked
+        out, err = io.StringIO(), io.StringIO()
+        before = snap()
+        def denied(*a, **k):
+            raise AssertionError('unexpected adapter execution')
+        with patch.object(sys, 'argv', ['guard', *args]), patch.object(subprocess, 'run', denied), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                exec(code, {} if namespace is None else namespace)
+            except SystemExit as e:
+                assert e.code == 2, e.code
+            else:
+                raise AssertionError('offline route did not exit 2')
+        assert snap() == before, 'fixture or sibling mutated'
+        assert 'Traceback' not in err.getvalue() and 'CLEAR' not in out.getvalue()
+        assert 'example-agent' not in out.getvalue() + err.getvalue()
+        checked += 1
+        return out.getvalue(), err.getvalue()
+
+    output, _ = invoke(['--fixture-status-root', str(root)])
+    assert json.loads(output)['package_evidence'] is True
+    for data in [b'', record('unrelated'), record() + b'X: \xffSECRET\n', b'x' * 1048577]:
+        status.write_bytes(data)
+        output, _ = invoke(['--fixture-status-root', str(root)])
+        assert 'SECRET' not in output
+    status.unlink()
+    invoke(['--fixture-status-root', str(root)])
+    status.symlink_to(canary); invoke(['--fixture-status-root', str(root)]); status.unlink()
+    os.mkfifo(status); invoke(['--fixture-status-root', str(root)]); status.unlink()
+    status.mkdir(); invoke(['--fixture-status-root', str(root)]); status.rmdir()
+    status.write_bytes(record())
+    hardlink = base / 'hardlink'; os.link(status, hardlink)
+    _, error = invoke(['--fixture-status-root', str(root)]); assert error
+    hardlink.unlink()
+    link = base / 'linked'; link.symlink_to(root, target_is_directory=True)
+    for value in [str(link), str(link / 'child'), '/', '.', str(root / '..'), '/tmp/synthetic',
+                  '/dev/shm/synthetic', '/run/user/1/synthetic', str(root) + '/./']:
+        _, error = invoke(['--fixture-status-root', value]); assert error
+    # Inject read errors and identity changes without host probes or race loops.
+    reader = ns['read_status']
+    with patch.object(os, 'read', side_effect=OSError('SECRET')):
+        try: reader(str(root))
+        except (OSError, ValueError): pass
+        else: raise AssertionError('read error accepted')
+    with patch.object(os, 'read', side_effect=OSError('SECRET')):
+        _, error = invoke(['--fixture-status-root', str(root)])
+        assert error and 'SECRET' not in error
+    with patch.object(os, 'read', side_effect=NotImplementedError('SECRET')):
+        _, error = invoke(['--fixture-status-root', str(root)])
+        assert error and 'SECRET' not in error
+    original_stat = os.stat
+    def unreadable(path, *args, **kwargs):
+        s = original_stat(path, *args, **kwargs)
+        if path == 'dpkg-status':
+            values = list(s); values[0] &= ~0o444
+            return os.stat_result(values)
+        return s
+    with patch.object(os, 'stat', unreadable), \
+            patch.object(os, 'supports_dir_fd', os.supports_dir_fd | {unreadable}), \
+            patch.object(os, 'supports_follow_symlinks', os.supports_follow_symlinks | {unreadable}):
+        try: reader(str(root))
+        except ValueError: pass
+        else: raise AssertionError('unreadable input accepted')
+    original_fstat = os.fstat
+    def mismatch(fd):
+        s = original_fstat(fd)
+        values = list(s); values[1] += 1
+        return os.stat_result(values)
+    with patch.object(os, 'fstat', mismatch):
+        try: reader(str(root))
+        except (OSError, ValueError): pass
+        else: raise AssertionError('identity race accepted')
+    with patch.dict(os.__dict__, {}, clear=False):
+        saved_flag = os.O_NOFOLLOW
+        del os.O_NOFOLLOW
+        try:
+            _, error = invoke(['--fixture-status-root', str(root)]); assert error
+        finally:
+            os.O_NOFOLLOW = saved_flag
+    reads_done = False
+    original_read = os.read
+    def mark_read(*args):
+        global reads_done
+        reads_done = True
+        return original_read(*args)
+    def after_read_mismatch(fd):
+        return mismatch(fd) if reads_done else original_fstat(fd)
+    with patch.object(os, 'read', mark_read), patch.object(os, 'fstat', after_read_mismatch):
+        try: reader(str(root))
+        except ValueError: pass
+        else: raise AssertionError('post-read identity change accepted')
+    # Ordering control: make reader/parser calls fail if live/invalid routes reach them.
+    import ast
+    tree = ast.parse(source)
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef) and node.name in ['read_status', 'parse_status', 'query']:
+            node.body = [ast.Raise(exc=ast.Call(func=ast.Name(id='AssertionError', ctx=ast.Load()),
+                                              args=[ast.Constant('unexpected reader/parser/query')], keywords=[]))]
+    ordering = compile(ast.fix_missing_locations(tree), str(guard), 'exec')
+    saved = code; code = ordering
+    for args in [[], ['--unknown'], ['--fixture-status-root'], ['--fixture-status-root', str(root), 'extra']]:
+        invoke(args)
+    code = saved
+    print(f'PASS: {checked} focused status assertions; one process; preservation, race/error and ordering controls')
+    sys.exit(0)
+
 units = ['example-agent.service', 'example-updater.service']
 clean = {
     'load': {u: 'not-found' for u in units},

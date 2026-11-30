@@ -122,9 +122,12 @@ exactly `schema: 1`, `complete: true`, and `records`. Both load identities must 
 empty stderr, and well-formed output are mandatory. Only this bounded fixture
 contract can print `FIXTURE CLEAR`. Tests cover nonempty and malformed records,
 query errors, inaccessible or invalid ancestors, missing adapters, and dangling
-or looping links. The test adapter runs isolated Python, without bytecode writes.
+or looping links. The test adapter runs isolated Python, without bytecode writes. These adapters
+are trusted executable code. Python `-I`, a reduced environment, and the timeout
+are not a sandbox: adapters retain filesystem and process authority and may
+access the network. Do not supply untrusted adapters.
 
-These local fixtures do not verify real Debian package parsing, systemd behavior,
+The legacy normalized fixtures do not verify Debian status parsing or systemd behavior,
 OS support, live absence, runtime identity compatibility, or autostart suppression.
 Trusted hosted Go Linux/Windows compile and PowerShell documentation checks do not
 replace these Linux fixtures. No CI workflow changes are part of this candidate.
@@ -148,3 +151,73 @@ installation or runtime test needs its own approved mutation envelope. Keep all
 existing freezes and gates in effect. Until publication is authorized, retain the
 local candidate for review; rollback is nonpublication, not deletion of unpushed
 work.
+
+
+## Exercise the offline Debian status parser
+
+The data-only option `--fixture-status-root ABSOLUTE_SYNTHETIC_ROOT` reads only
+`dpkg-status` beneath a supplied synthetic root. It never executes that input or
+queries the host package database. Use a nonsymlink root on verified disk-backed
+scratch, never `/tmp`, `/dev/shm`, or `/run/user`. Absolute roots, ancestor
+components, and the input must pass strict checks. Relative roots, dot components,
+links, hard-linked input, FIFOs, directories as input, unreadable input and reader
+errors are rejected. The reader uses directory descriptors, nofollow/nonblocking
+opens, and identity/metadata comparisons before and after reading. Platforms
+without the required primitives refuse. Concurrent changes invalidate the read;
+these checks do not establish live package database completeness.
+
+Only exact `example-agent` and `example-updater` names are evidence. These are
+synthetic names, not production package selections. Aliases and names containing
+those strings are not inferred. The parser requires Package, Architecture and
+Status fields. Package names use at least two lowercase ASCII letters/digits or
+`+.-`, starting with a letter/digit. Architecture uses lowercase ASCII
+letters/digits and hyphens, starting with a letter/digit. Architecture is separate
+from Package; distinct architecture records are allowed.
+
+The format basis is Debian bookworm dpkg/dpkg-dev 1.21.22:
+[deb822(5)](https://manpages.debian.org/bookworm/dpkg-dev/deb822.5.en.html),
+[deb-control(5)](https://manpages.debian.org/bookworm/dpkg-dev/deb-control.5.en.html),
+and the states, selections and flags in
+[dpkg(1)](https://manpages.debian.org/bookworm/dpkg/dpkg.1.en.html).
+This does not select a supported deployment release or OpenUEM artifact.
+
+The accepted subset uses UTF-8 with LF lines and empty stanza separators. A final
+newline or final separator is optional. CRLF, control characters except horizontal
+tabs, whitespace-only lines, comments, orphan continuations and malformed fields
+produce unknown. Field names are case-insensitive. Duplicate fields, empty values,
+and folding Package, Architecture or Status produce unknown. Other field values
+are opaque and may have continuation lines, including multiline Description;
+indented Package text is never a new identity. Status has exactly three tokens,
+separated only by ASCII spaces/tabs: selection, error flag, package state.
+Unsupported tokens produce unknown. All eight documented package states, including
+not-installed and residual/partial states, retain synthetic database evidence.
+This evidence does not assert that files exist.
+
+The parser bounds input to 1 MiB, each stanza to 64 KiB including field newlines
+but excluding its empty separator, 4096 stanzas, and 128 fields per stanza.
+Overflow produces unknown. Identified evidence can coexist with unknown, including
+malformed later fields or records. Unparsed bytes beyond a bound cannot establish
+absence. The JSON result has `schema: 1`, `scope: synthetic-offline`, independent
+`package_evidence` and `unknown` booleans, and fixed reason codes. It prints no raw
+input values. A well-formed empty or unrelated input yields only bounded-no-match
+within those supplied bytes. Reader failures print a fixed refusal.
+
+Every status-mode result exits `2`, including bounded-no-match. It never prints
+`FIXTURE CLEAR` and never authorizes installation. The ordinary live refusal and
+the trusted legacy fixture route retain their separate behavior.
+
+Run the lightweight data-only tests without the legacy adapter suite:
+
+```sh
+TMPDIR=/var/src/_scratch TMP=/var/src/_scratch TEMP=/var/src/_scratch \
+  sh scripts/test-linux-enrollment-preflight.sh --status-only
+```
+
+This mode runs in one Python process with supplied bytes, mocked race/error
+outcomes, adapter tripwires, and fixture/sibling preservation snapshots. Its
+comparison control detects a deliberate disposable canary change. It does not
+prove whole-host isolation or production detection. OUEM-24/card598 remains
+partial: systemd/process parsers, complete approved layout, runtime/autostart
+assessment and executable installation guidance remain open. All34 Windows,
+Linux and MSP scope and gate425 remain in force. Card599 and downstream acceptance
+are not completed by these tests.

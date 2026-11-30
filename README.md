@@ -7,6 +7,8 @@ For unattended Windows deployments, see the
 
 For proposed unattended Debian or Ubuntu deployments, see the
 [preparation checklist and read-only refusal guard](docs/linux-unattended-install.md).
+It also includes a bounded synthetic Debian status parser; offline results never
+clear a host or authorize installation.
 
 Agents are responsible for gathering and reporting information about the endpoints to OpenUEM. Agents are also responsible for providing an SFTP server and a VNC proxy.
 
