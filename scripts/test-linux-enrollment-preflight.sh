@@ -232,6 +232,232 @@ if len(sys.argv) == 4 and sys.argv[3] == '--status-only':
     print(f'PASS: {checked} focused status assertions; one process; preservation, race/error and ordering controls')
     sys.exit(0)
 
+# Metadata mode must stay in this process, with no executable adapters.
+if len(sys.argv) == 4 and sys.argv[3] == '--metadata-only':
+    import ast
+    import contextlib
+    import io
+    from unittest.mock import patch
+    source = guard.read_text().split("<<'PY'\n", 1)[1].rsplit('\nPY', 1)[0]
+    ns = {}
+    exec(compile(source.split('\ntry:\n', 1)[0], str(guard), 'exec'), ns)
+    assert 'parse_systemd' in ns and 'parse_process' in ns, 'missing offline systemd/process parsers'
+    checked = 0
+    units = ['example-agent.service', 'example-updater.service']
+    def show(unit, load='not-found', active='inactive', state='', path='', names=None):
+        return ('Id=' + unit + '\nNames=' + (names or unit) + '\nLoadState=' + load +
+                '\nActiveState=' + active + '\nSubState=' + {'active': 'running', 'failed': 'failed'}.get(active, 'dead') + '\nUnitFileState=' + state +
+                '\nFragmentPath=' + path + '\nSourcePath=\nDropInPaths=\n')
+    def shows():
+        return {'schema': 1, 'rc': 0, 'stderr': '', 'records':
+                [{'requested': u, 'stdout': show(u)} for u in units]}
+    def files(text=''):
+        return {'schema': 1, 'rc': 0, 'stderr': '', 'stdout': text}
+    def encode(value):
+        return json.dumps(value).encode()
+    def statline(pid=7, comm='unrelated', start=99):
+        return f'{pid} ({comm}) S ' + ' '.join(['0'] * 18 + [str(start)])
+    def observed(value):
+        return {'outcome': 'ok', 'value': value}
+    def process(exe='/synthetic/bin/example-agent', comm='unrelated'):
+        return {'pid': 7, 'exe': observed(exe), 'comm': observed(comm),
+                'stat_before': observed(statline(comm=comm)), 'stat_after': observed(statline(comm=comm))}
+    def processes(records=None, visibility='supplied'):
+        return {'schema': 1, 'visibility': visibility, 'records': [] if records is None else records}
+    def denied(*a, **k):
+        raise AssertionError('unexpected parser authority')
+    def check(kind, raw, evidence, unknown, second=None):
+        global checked
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(patch('builtins.open', denied))
+            stack.enter_context(patch.object(subprocess, 'run', denied))
+            for name in ['open', 'stat', 'lstat', 'read', 'write', 'listdir', 'scandir',
+                         'unlink', 'rename', 'chmod', 'chown', 'getenv', 'putenv', 'readlink']:
+                stack.enter_context(patch.object(os, name, denied))
+            result = ns['parse_' + kind](raw, second) if kind == 'systemd' else ns['parse_process'](raw)
+        key = 'service_evidence' if kind == 'systemd' else 'process_evidence'
+        assert result == {'schema': 1, 'scope': 'synthetic-offline', key: evidence,
+                          'unknown': unknown, 'reasons':
+                          (['synthetic-service-record' if kind == 'systemd' else 'synthetic-process-record'] if evidence else []) +
+                          (['invalid-metadata-data'] if unknown else []) +
+                          (['bounded-no-match'] if not evidence and not unknown else [])}, (checked, result)
+        checked += 1
+    def sc(a=None, b=None, evidence=False, unknown=False):
+        check('systemd', encode(shows() if a is None else a), evidence, unknown,
+              encode(files() if b is None else b))
+    sc()
+    for unit in units:
+        for state in ['disabled', 'masked', 'static', 'generated', 'transient', 'enabled', 'linked-runtime', 'masked-runtime', 'alias']:
+            sc(b=files(unit + ' ' + state + '\n'), evidence=True)
+    for active in ['inactive', 'failed', 'active']:
+        a = shows(); a['records'][0]['stdout'] = show(units[0], 'loaded', active, 'disabled')
+        sc(a, evidence=True)
+    a = shows(); a['records'][0]['stdout'] = show(units[0], active='failed')
+    sc(a, evidence=True, unknown=True)
+    for key in ['FragmentPath', 'SourcePath', 'DropInPaths']:
+        a = shows(); a['records'][0]['stdout'] = a['records'][0]['stdout'].replace(key + '=', key + '=/synthetic/unit')
+        sc(a, evidence=True, unknown=True)  # not-found conflicts with path
+    a = shows(); a['records'][0]['stdout'] = show(units[0], names=' '.join(units))
+    sc(a, evidence=True, unknown=True)
+    for bad in ['', 'localized header\n', '\x1b[0m', 'example-agent.service disabled preset\n', 'broken', 'example-agent.service future\n']:
+        sc(b=files(bad), evidence=bad.startswith('example-agent.service'), unknown=bool(bad))
+    for replacement in ['', 'LoadState=not-found\n', 'Id=unrelated.service\n', 'LoadState=future\n', 'Names=bad\\escape\n']:
+        a = shows(); a['records'][0]['stdout'] = replacement
+        sc(a, unknown=True)
+    a = shows(); a['records'][0]['stdout'] += 'LoadState=loaded\n'
+    sc(a, evidence=True, unknown=True)
+    for field in ['LoadState', 'Id', 'Names']:
+        a = shows(); a['records'][0]['stdout'] += field + '=bad\n'; sc(a, unknown=True)
+    for key, value in [('rc', 1), ('stderr', 'SECRET'), ('schema', 2)]:
+        a = shows(); a[key] = value; sc(a, b=files(units[1] + ' disabled\n'), evidence=True, unknown=True)
+        b = files(); b[key] = value; sc(b=b, unknown=True)
+    rows = ''.join(f'unrelated-{i}.service disabled\n' for i in range(4096))
+    sc(b=files(rows))
+    sc(b=files(rows + 'unrelated-extra.service disabled\n'), unknown=True)
+    check('process', encode(processes()), False, False)
+    for exe in ['/synthetic/bin/example-agent', '/synthetic/bin/example-updater']:
+        check('process', encode(processes([process(exe)])), True, False)
+        check('process', encode(processes([process(exe + ' (deleted)')])), True, True)
+    for exe in ['/synthetic/bin/example-agent-old', '/other/example-agent']:
+        check('process', encode(processes([process(exe)])), False, False)
+    for comm in ['example-agent', 'example-updater']:
+        check('process', encode(processes([process('/other', comm)])), True, False)
+    for comm in ['a (b) c', 'a) b(', 'line\nbreak', 'example-agent-x']:
+        check('process', encode(processes([process('/other', comm)])), False, False)
+    for field in ['exe', 'comm', 'stat_before', 'stat_after']:
+        for outcome in ['denied', 'disappeared', 'error']:
+            p = process(); p[field] = {'outcome': outcome, 'value': ''}
+            check('process', encode(processes([p])), field != 'exe', True)
+    for bad in ['7 (bad) S 0', statline(pid=8), statline(start=100), statline(start=-1), statline(start=10**30), '7 (x) Q ' + '0 ' * 19]:
+        p = process(); p['stat_after'] = observed(bad)
+        check('process', encode(processes([p])), True, True)
+    check('process', encode(processes([process(), {}])), True, True)
+    check('process', encode(processes([process(), process()])), True, True)
+    for visibility in ['restricted', 'incomplete', 'hidepid', 'namespace']:
+        check('process', encode(processes([process()], visibility)), True, True)
+    for bad in [b'', b'{}', b'null', b'{"schema":1,"schema":1}', b'NaN', b'[' * 40 + b']' * 40, b'\xff', b'x' * 1048577]:
+        check('process', bad, False, True)
+        check('systemd', bad, False, True, encode(files()))
+    # Malformed fields cannot raise or erase earlier evidence.
+    for value in [None, [], {}, True, 1, 'SECRET']:
+        for key in ['pid', 'exe', 'comm', 'stat_before', 'stat_after']:
+            p = process(); p[key] = value
+            check('process', encode(processes([process(), p])), True, True)
+    for value in ['', '/bad\\escape', '/bad\npath', '/bad\x1bpath']:
+        p = process(value)
+        check('process', encode(processes([p])), False, True)
+    for suffix in ['S ' + '0 ' * 18 + '-1', 'S ' + '0 ' * 18 + 'x']:
+        p = process(); p['stat_before'] = observed('7 (unrelated) ' + suffix)
+        check('process', encode(processes([p])), True, True)
+    # Aggregate budget retains the valid category without parsing overflow.
+    a = shows(); a['records'][0]['stdout'] = show(units[0], 'loaded')
+    check('systemd', encode(a), True, True, b'x' * 1048577)
+    check('systemd', b'x' * 1048577, True, True, encode(files(units[0] + ' disabled\n')))
+    # Exact row and property byte ceilings, independent raw expectations.
+    row = 'a' * (65536 - len('.service disabled')) + '.service disabled'
+    sc(b=files(row))
+    sc(b=files('a' + row), unknown=True)
+    for size, expected_unknown in [(4096, False), (4097, True)]:
+        a = shows()
+        a['records'][0]['stdout'] = show(units[0], 'loaded', path='/synthetic/' + 'a' * (size - len('/synthetic/')))
+        sc(a, evidence=True, unknown=expected_unknown)
+    for bad_pid in [0, -1, 10000000000, True]:
+        p = process(); p['pid'] = bad_pid
+        check('process', encode(processes([p])), True, True)
+    for value in [True, 2, '1']:
+        p = processes(); p['schema'] = value
+        check('process', encode(p), False, True)
+    # Exact systemd aggregate limit, with valid JSON whitespace padding.
+    a, b = encode(shows()), encode(files())
+    check('systemd', a, False, False, b + b' ' * (1048576 - len(a) - len(b)))
+    check('systemd', a, False, True, b + b' ' * (1048577 - len(a) - len(b)))
+    # Exact process count bounds and bounded string values.
+    # JSON aggregate bound is stricter than 4096 fully populated proc records.
+    check('process', encode(processes([{}] * 4096)), False, True)
+    check('process', encode(processes([{}] * 4097)), False, True)
+    p = process('/' + 'a' * 4095); check('process', encode(processes([p])), False, False)
+    p = process('/' + 'a' * 4096); check('process', encode(processes([p])), False, True)
+    root = base / 'metadata'; root.mkdir()
+    canary = base / 'sibling'; canary.write_bytes(b'untouched')
+    def snap():
+        result = {}
+        for p in [base, *base.rglob('*')]:
+            s = p.lstat()
+            data = os.readlink(p) if stat.S_ISLNK(s.st_mode) else p.read_bytes() if stat.S_ISREG(s.st_mode) else None
+            result[str(p.relative_to(base))] = (s.st_dev, s.st_ino, s.st_mode, s.st_uid, s.st_gid,
+                                                s.st_nlink, s.st_size, s.st_mtime_ns, s.st_ctime_ns, data)
+        return result
+    before = snap(); canary.write_bytes(b'changed'); assert snap() != before
+    canary.write_bytes(b'untouched')
+    for name, data in [('systemd-show', encode(shows())), ('systemd-unit-files', encode(files())),
+                       ('process-metadata.json', encode(processes([process()])) )]:
+        (root / name).write_bytes(data)
+    code = compile(source, str(guard), 'exec')
+    def invoke(args, program=None):
+        global checked
+        out, err = io.StringIO(), io.StringIO(); before = snap()
+        with patch.object(sys, 'argv', ['guard', *args]), patch.object(subprocess, 'run', denied), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try: exec(code if program is None else program, {})
+            except SystemExit as e: assert e.code == 2
+            else: raise AssertionError('route failed to exit 2')
+        assert before == snap(), 'fixture/sibling mutation'
+        assert not any(x in out.getvalue() + err.getvalue() for x in ['SECRET', 'Traceback', 'CLEAR', 'example-agent'])
+        checked += 1
+        return out.getvalue(), err.getvalue()
+    for option, name in [('--fixture-systemd-root', 'systemd-show'), ('--fixture-process-root', 'process-metadata.json')]:
+        output, error = invoke([option, str(root)]); assert output and not error
+        target = root / name; original = target.read_bytes()
+        for setup in ['missing', 'symlink', 'fifo', 'directory', 'hardlink']:
+            target.unlink()
+            if setup == 'symlink': target.symlink_to(canary)
+            if setup == 'fifo': os.mkfifo(target)
+            if setup == 'directory': target.mkdir()
+            if setup == 'hardlink': os.link(canary, target)
+            output, error = invoke([option, str(root)]); assert error and not output
+            if setup == 'directory': target.rmdir()
+            elif setup != 'missing': target.unlink()
+            target.write_bytes(original)
+        with patch.object(os, 'read', side_effect=OSError('SECRET')):
+            _, error = invoke([option, str(root)]); assert error
+    # Bounded reader always closes all descriptors, including failure paths.
+    for filename in ['systemd-show', 'systemd-unit-files', 'process-metadata.json']:
+        opened, closed = [], []
+        original_open, original_close = os.open, os.close
+        def tracked_open(*a, **k):
+            fd = original_open(*a, **k); opened.append(fd); return fd
+        def tracked_close(fd):
+            closed.append(fd); return original_close(fd)
+        for failure in [False, True]:
+            opened.clear(); closed.clear()
+            with patch.object(os, 'open', tracked_open), patch.object(os, 'close', tracked_close), \
+                    patch.object(os, 'supports_dir_fd', os.supports_dir_fd | {tracked_open}):
+                if failure:
+                    with patch.object(os, 'read', side_effect=OSError('SECRET')):
+                        try: ns['read_fixed'](str(root), filename)
+                        except OSError: pass
+                        else: raise AssertionError('read error accepted')
+                else:
+                    ns['read_fixed'](str(root), filename)
+            assert opened and closed == list(reversed(opened))
+            checked += 1
+    try: ns['read_fixed'](str(root), 'arbitrary')
+    except ValueError: pass
+    else: raise AssertionError('filename allowlist bypass')
+    # N/N+1 aggregate JSON bytes, with valid whitespace padding.
+    minimal = encode(processes())
+    check('process', minimal + b' ' * (1048576 - len(minimal)), False, False)
+    check('process', minimal + b' ' * (1048577 - len(minimal)), False, True)
+    tree = ast.parse(source)
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef) and node.name in ['read_fixed', 'read_status', 'parse_systemd', 'parse_process', 'query']:
+            node.body = [ast.Raise(exc=ast.Call(func=ast.Name(id='AssertionError', ctx=ast.Load()), args=[], keywords=[]))]
+    ordering = compile(ast.fix_missing_locations(tree), str(guard), 'exec')
+    for args in [[], ['--unknown'], ['--fixture-systemd-root'], ['--fixture-process-root', str(root), 'extra']]:
+        invoke(args, ordering)
+    print(f'PASS: {checked} metadata assertions; one process; no adapters; preservation and ordering controls')
+    sys.exit(0)
+
 units = ['example-agent.service', 'example-updater.service']
 clean = {
     'load': {u: 'not-found' for u in units},

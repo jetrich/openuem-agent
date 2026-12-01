@@ -217,7 +217,181 @@ This mode runs in one Python process with supplied bytes, mocked race/error
 outcomes, adapter tripwires, and fixture/sibling preservation snapshots. Its
 comparison control detects a deliberate disposable canary change. It does not
 prove whole-host isolation or production detection. OUEM-24/card598 remains
-partial: systemd/process parsers, complete approved layout, runtime/autostart
-assessment and executable installation guidance remain open. All34 Windows,
+partial: complete approved package/layout evidence, production adapters,
+runtime/autostart assessment and executable installation guidance remain open. All34 Windows,
 Linux and MSP scope and gate425 remain in force. Card599 and downstream acceptance
 are not completed by these tests.
+
+
+## Exercise offline service and process metadata
+
+These additional data-only options read fixed files under an absolute synthetic
+root using the same bounded descriptor reader as status mode:
+
+- `--fixture-systemd-root ABSOLUTE_SYNTHETIC_ROOT` reads `systemd-show` and
+  `systemd-unit-files`.
+- `--fixture-process-root ABSOLUTE_SYNTHETIC_ROOT` reads `process-metadata.json`.
+
+The internal reader allows only those three filenames and `dpkg-status`; callers
+cannot select another filename. All ancestor, nofollow, nonblocking, regular-file,
+single-link, race/error, and descriptor-cleanup rules apply. Reader failures emit
+only `REFUSE: offline metadata input unknown or rejected`. No input is executed.
+No host systemd, package or process query is implemented. A reader failure refuses
+the route; it does not claim a parsed result for an unreadable snapshot.
+
+All metadata results exit `2`. JSON has exactly `schema: 1`,
+`scope: synthetic-offline`, `service_evidence` or `process_evidence`, `unknown`,
+and `reasons`. Reasons are fixed: `synthetic-service-record` or
+`synthetic-process-record` when evidence exists, independently
+`invalid-metadata-data` when unknown, and `bounded-no-match` only when neither
+exists. No raw input is printed. No-match describes supplied bytes only. Evidence
+can coexist with unknown and cannot be cancelled by another category's no-match.
+Malformed total JSON is unknown, without claiming salvaged records. Valid records
+in a parsed envelope can retain evidence when later records are malformed.
+
+### Synthetic systemd envelope and subset
+
+`systemd-show` is UTF-8 unique-key JSON with exactly `schema: 1`, integer `rc`,
+string `stderr`, and `records`. Each record has exactly `requested` and `stdout`.
+The requested identities must each occur exactly once:
+`example-agent.service` and `example-updater.service`. These are the only synthetic
+service identities. No production aliases, templates or instances are selected.
+
+Each stdout is a separate LF `key=value` block with exactly the following keys,
+in any order. Split at the first equals sign; a final newline is optional.
+
+```text
+Id=example-agent.service
+Names=example-agent.service
+LoadState=not-found
+ActiveState=inactive
+SubState=dead
+UnitFileState=
+FragmentPath=
+SourcePath=
+DropInPaths=
+```
+
+The second record uses `example-updater.service` in Id and Names. Id and the single
+Names entry must match requested. Cross-identity Names entries retain conservative
+evidence and mark unknown. Duplicate, missing, extra or malformed properties mark
+unknown. Independently recognizable positive duplicate properties retain evidence.
+Values must be printable ASCII without backslashes. Escaping, complex list
+encoding, localization, ANSI and unsupported states are unknown. Nonempty path
+properties retain evidence; the accepted subset permits a single absolute
+`/synthetic/` path with no spaces for each, including DropInPaths. It does not
+resolve that path or read its target.
+
+Accepted LoadState values are `loaded`, `not-found`, `masked`, `error`,
+`bad-setting`, `merged`, and `stub`. All except not-found retain evidence.
+Accepted ActiveState values are `active`, `reloading`, `inactive`, `failed`,
+`activating`, `deactivating`, `maintenance`, and `refreshing`. Accepted SubState
+values are `dead`, `running`, `exited`, `failed`, `start`, `stop`, and
+`auto-restart`. These conservative subsets are not the full systemd vocabulary.
+A loaded inactive or failed service remains evidence. Recognized non-inactive
+ActiveState values independently retain evidence. Inactive requires dead, failed
+requires failed, and active requires running or exited in this subset. Not-found
+with path, unit-file-state, non-dead substate or non-inactive evidence is
+contradictory and unknown.
+
+`systemd-unit-files` is a separate unique-key JSON object with exactly `schema: 1`,
+integer `rc`, string `stderr` and string `stdout`. Its stdout uses a strict
+no-header, no-footer two-column subset: unit name, one ASCII space, state, with LF
+rows and an optional final newline. Empty stdout is a valid bounded empty list;
+empty show output is unknown. Preset columns, tabs, repeated spaces, headers,
+footers, duplicates and unsupported states are unknown. Names use ASCII letters,
+digits, `_.@:-` and end in `.service`. Matching uses only the two exact identities.
+Any matching row retains evidence even when its state or extra columns are
+invalid. Recognized unit-file states are `enabled`, `enabled-runtime`, `linked`,
+`linked-runtime`, `alias`, `masked`, `masked-runtime`, `static`, `disabled`,
+`indirect`, `generated`, `transient`, and `bad`. UnitFileState in show accepts these
+or an empty string. Disabled/masked/static/generated/transient rows remain
+evidence even beside not-found show responses. Any nonzero rc, invalid rc type,
+or nonempty stderr is unknown and cannot establish absence. Independently parsed
+positive stdout or the other snapshot still retains evidence.
+
+### Synthetic process envelope and subset
+
+`process-metadata.json` is UTF-8 unique-key JSON with exactly `schema: 1`,
+`visibility`, and a `records` list. Only `visibility: "supplied"` avoids an unknown
+flag. It asserts no host enumeration completeness. Restricted, disappeared,
+permission-denied, namespace-limited or incomplete observations remain unknown.
+Each record has exactly these fields:
+
+```json
+{
+  "pid": 7,
+  "exe": {"outcome": "ok", "value": "/synthetic/bin/example-agent"},
+  "comm": {"outcome": "ok", "value": "unrelated"},
+  "stat_before": {"outcome": "ok", "value": "7 (unrelated) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 99"},
+  "stat_after": {"outcome": "ok", "value": "7 (unrelated) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 99"}
+}
+```
+
+PID must be an integer from 1 through 9999999999; duplicate PIDs are unknown.
+Observations require exactly outcome and value. Only `outcome: "ok"` with a
+bounded string is usable. Every failure outcome or malformed observation marks
+unknown; other usable fields can independently retain evidence. No readlink,
+PID enumeration, cmdline, environ or host stat operation is performed.
+
+Exact `/synthetic/bin/example-agent` and `/synthetic/bin/example-updater` exe
+values retain evidence. A terminal ` (deleted)` retains that evidence plus unknown
+because the literal filename is ambiguous. Exe observations otherwise require an
+absolute printable ASCII path without backslash. Prefix/suffix and basename
+collisions are not executable-path evidence. Exact comm values `example-agent`
+and `example-updater` retain conservative name evidence; comm can be spoofed or
+truncated and is never binary identity proof. Supplied comm is at most 15 UTF-8
+bytes and may contain spaces, parentheses or newlines, but not NUL.
+
+Stat parsing recognizes PID, parenthesized comm, one state character from
+`RSDZTWtXxKPI`, and exactly 19 unsigned decimal fields through starttime field 22.
+PID has at most 10 digits and must be positive. Each suffix number has 1 through
+20 digits. The structural closing delimiter is followed by the typed suffix;
+comm is not split on whitespace. Extra stat fields, signed numbers, short,
+ambiguous or unsupported layouts are unknown in this deliberately strict subset.
+Before/after PID, comm and starttime must match each other and supplied PID/comm.
+Mismatch retains independent exe/name evidence plus unknown. This bounded
+consistency check cannot prove absence, binary identity or freedom from exec races.
+
+### Bounds, schema references and verification limits
+
+Accepted metadata JSON is at most 1 MiB aggregate per route, 4096 records/rows,
+64 KiB per show block, row or serialized process record, 4096 UTF-8 bytes per
+property/observation string, and JSON nesting depth 8. JSON numeric tokens have at
+most 20 characters; floats, NaN, duplicate keys and unsupported schemas/types are
+unknown. Overflow is unknown. The reader reads at most 1 MiB plus one overflow
+byte per fixed file. For systemd, the parser spends one shared 1 MiB decode budget,
+show first; an oversized category consumes no decode budget and a bounded sibling
+can still retain evidence. Bytes outside a bound are not parsed or salvaged.
+The JSON byte limit can be reached before 4096 fully populated process records.
+
+The public format basis is [systemd 256 systemctl](https://www.freedesktop.org/software/systemd/man/256/systemctl.html) and
+[Linux 6.1 proc documentation](https://www.kernel.org/doc/html/v6.1/filesystems/proc.html).
+SHA-256 of the official HTML bytes fetched on 2026-11-30:
+
+- systemctl 256, 193825 bytes:
+  `de5437cde99a7f386840794b8119f1514610f64f778d46441b0ff201708d028b`.
+- proc 6.1, 144320 bytes:
+  `7c66b9f3683c75768f68e07db57a95ed4b62ab1dc74ea310732cba2f05ab97dc`.
+
+These digests record the retrieved edition, not a supported production OS or
+selected OpenUEM package. The JSON envelopes and strict subsets above are local
+synthetic interfaces, not output attributed verbatim to systemctl or proc.
+
+```sh
+TMPDIR=/var/src/_scratch TMP=/var/src/_scratch TEMP=/var/src/_scratch \
+  sh scripts/test-linux-enrollment-preflight.sh --metadata-only
+```
+
+This focused mode uses one Python process, handwritten raw expectations, I/O and
+subprocess tripwires, reader failure/descriptor controls, fixture and independent
+sibling preservation snapshots, a comparator sensitivity control, and live/invalid
+argument ordering controls. It does not execute legacy adapters. These controls
+prove the measured synthetic cases, not whole-host isolation or live detection.
+Source implementation, fixture results, independent review, publication, hosted
+CI and endpoint acceptance remain separate gates. Changed source requires two
+independent R2 delta reviews at the final candidate head; prior R1 approvals cover
+only their retained checkpoint. Card598 remains partial; card599 and card412
+remain blocked. All34 and gates419/420/423/425 remain in force. No production
+layout, installation, startup, permission, CA, schema or transport action is
+provided or authorized by these offline interfaces.
