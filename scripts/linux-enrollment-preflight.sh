@@ -315,7 +315,7 @@ def envelope(raw, fields):
 
 
 def plain(text, limit=4096):
-    return (type(text) is str and len(text.encode('utf-8')) <= limit
+    return (type(text) is str and len(text) <= limit
             and all(32 <= ord(c) <= 126 for c in text) and '\\' not in text)
 
 
@@ -355,7 +355,9 @@ def parse_systemd(show_raw, files_raw):
             requested, text = record['requested'], record['stdout']
             unknown |= requested in seen
             seen.add(requested)
-            if len(text.encode('utf-8')) > STATUS_RECORD_BYTES:
+            # Count malformed surrogates without aborting later fields/records.
+            # plain() still rejects every non-ASCII property value.
+            if len(text.encode('utf-8', errors='surrogatepass')) > STATUS_RECORD_BYTES:
                 unknown = True
                 continue
             props = {}
@@ -419,7 +421,7 @@ def parse_systemd(show_raw, files_raw):
         seen = set()
         unknown |= len(rows) > STATUS_RECORDS
         for row in rows[:STATUS_RECORDS]:
-            if len(row.encode('utf-8')) > STATUS_RECORD_BYTES:
+            if len(row.encode('utf-8', errors='surrogatepass')) > STATUS_RECORD_BYTES:
                 unknown = True
                 continue
             columns = row.split(' ')
@@ -478,6 +480,7 @@ def parse_process(raw):
                 observation = record[key]
                 if (type(observation) is not dict or set(observation) != {'outcome', 'value'}
                         or observation['outcome'] != 'ok' or type(observation['value']) is not str
+                        or any(0xd800 <= ord(c) <= 0xdfff for c in observation['value'])
                         or len(observation['value'].encode('utf-8')) > 4096 or '\x00' in observation['value']):
                     unknown = True
                     continue

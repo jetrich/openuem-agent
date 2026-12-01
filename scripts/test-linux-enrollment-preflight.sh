@@ -338,6 +338,23 @@ if len(sys.argv) == 4 and sys.argv[3] == '--metadata-only':
     for bad in [b'', b'{}', b'null', b'{"schema":1,"schema":1}', b'NaN', b'[' * 40 + b']' * 40, b'\xff', b'x' * 1048577]:
         check('process', bad, False, True)
         check('systemd', bad, False, True, encode(files()))
+    # Raw JSON escapes decode to malformed Unicode observations. Reject only
+    # that observation/field, retaining other usable evidence in the category.
+    for surrogate in ['\ud800', '\udfff']:
+        for field in ['comm', 'stat_before', 'stat_after']:
+            p = process(); p[field] = observed(surrogate)
+            check('process', encode(processes([p])), True, True)
+        p = process('/other', 'example-agent'); p['exe'] = observed(surrogate)
+        check('process', encode(processes([p])), True, True)
+        p = process('/other'); p['comm'] = observed(surrogate)
+        check('process', encode(processes([p, process()])), True, True)
+        a = shows(); a['records'][0]['stdout'] = surrogate
+        a['records'][1]['stdout'] = show(units[1], 'loaded')
+        sc(a, evidence=True, unknown=True)
+        a = shows(); a['records'][0]['stdout'] = 'X=' + surrogate + '\n' + show(units[0], 'loaded')
+        sc(a, evidence=True, unknown=True)
+        sc(b=files(surrogate + ' disabled\n' + units[0] + ' disabled\n'), evidence=True, unknown=True)
+        sc(b=files(units[0] + ' ' + surrogate + '\n'), evidence=True, unknown=True)
     # Malformed fields cannot raise or erase earlier evidence.
     for value in [None, [], {}, True, 1, 'SECRET']:
         for key in ['pid', 'exe', 'comm', 'stat_before', 'stat_after']:
