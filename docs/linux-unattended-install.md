@@ -3,7 +3,7 @@
 This is a generic placeholder checklist for a fresh installation. It does not
 approve a package, repository, endpoint, VM, or enrollment layout. **Stop before
 installation:** this candidate has no approved production layout contract or
-maintainer-script autostart assessment. It supplies a read-only refusal guard and
+verified method to prevent install-time startup. It supplies a read-only refusal guard and
 isolated hostile fixtures, not an installer.
 
 Existing trial freezes, all34, and gate425 remain unchanged. OUEM-24/card598 does
@@ -395,3 +395,53 @@ only their retained checkpoint. Card598 remains partial; card599 and card412
 remain blocked. All34 and gates419/420/423/425 remain in force. No production
 layout, installation, startup, permission, CA, schema or transport action is
 provided or authorized by these offline interfaces.
+
+
+## Reference package findings
+
+Static inspection on 2026-11-30 examined one public reference artifact:
+[openuem-agent 0.11.0 for amd64](https://apt.openuem.eu/pool/main/openuem-agent_0.11.0_amd64.deb).
+Its measured size is 17,060,672 bytes. Its measured SHA256 is
+`74e9913818bc807b7d924409de602c629de3bd8c12e2b108c41340d015bf10f8`.
+The bytes match the advertised APT metadata. No repository signature, signing
+identity, or source-to-build mapping was validated. This artifact is an inspected
+reference, not an approved deployment selection. No package content was executed.
+
+The bounded inspection enumerated all 19 tar members, including directories.
+Both service units are under `data.tar.xz:./etc/systemd/system/`. Lines 5–9 of
+`openuem-agent.service` and `openuem-agent-updater.service` configure `User=root`,
+`Group=openuem-agent`, and direct starts of their corresponding binaries beneath
+`/opt/openuem-agent/bin/`. These are complete packaged unit settings for this
+digest. They do not establish effective runtime identity, local overrides,
+credential access, or behavior of a different release or architecture.
+
+The complete `control.tar.xz:./postinst` provides these source findings:
+
+- Lines 68–81 request recursive ownership changes under `/etc/openuem-agent`
+  and `/opt/openuem-agent`, plus certificate-tree permission changes. Archive
+  ownership therefore does not establish post-install ownership or access.
+- Lines 83–91 directly reload systemd, enable both agent services, and restart
+  both services. No policy-aware startup helper or suppression check appears
+  in the inspected maintainer scripts.
+- Lines 96–100 request a Flathub remote addition and enable/start `atd` through
+  `sudo systemctl`. Startup analysis must include these additional effects.
+
+These statements describe script intent, not measured execution. A command may
+fail before later statements run. A generic policy-helper assumption does not
+prevent the direct starts shown here. Stopping services after package installation
+also does not prevent earlier install-time startup. No startup-suppression method
+has been verified for this reference artifact or its dependencies.
+
+The complete control manifest has no dedicated `triggers` or `conffiles` member.
+That observation does not exclude dependency triggers or other installed
+components. Its debconf configuration includes a loop waiting for a nonempty
+server answer, so unattended termination also needs selected-artifact validation.
+The INI and enrollment paths are generated defaults, not credential payloads
+shipped in this artifact. Configurable paths and historical layouts remain
+outside this single-artifact manifest.
+
+Keep installation stopped at the earlier gate. This evidence does not authorize
+permission repair, root-only compatibility, service startup, or packaging changes.
+Those outcomes need the selected artifact, dependency and override analysis,
+approved design, and separately authorized acceptance. The live guard still
+refuses before host inspection; offline parsers do not close these gaps.
